@@ -7,8 +7,27 @@ export function assertNonEmptyString(value: unknown, fieldName: string): asserts
   }
 }
 
+// A bare address, or one with a display name as in `Example <no-reply@example.com>`.
+// No whitespace, quotes, brackets or separators in the address itself, so it cannot
+// smuggle a second recipient or a header into whatever renders it.
+const BARE_ADDRESS = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+$/;
+const NAMED_ADDRESS = /^[^<>\r\n]*<([^<>]+)>$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
 export function assertLikelyEmail(value: string, fieldName: string): void {
-  if (!value.includes("@") || value.startsWith("@") || value.endsWith("@")) {
+  const address =
+    typeof value === "string" && !CONTROL_CHARACTER.test(value)
+      ? (NAMED_ADDRESS.exec(value.trim())?.[1] ?? value)
+      : undefined;
+  const domain = address?.split("@")[1];
+
+  if (
+    address === undefined ||
+    !BARE_ADDRESS.test(address) ||
+    domain === undefined ||
+    domain.split(".").some((label) => label.length === 0)
+  ) {
     throw new MessagingError("INVALID_INPUT", `"${fieldName}" must be a valid email address.`);
   }
 }
@@ -22,15 +41,85 @@ export function assertLikelyPhoneNumber(value: string, fieldName: string): void 
   }
 }
 
-export function assertLikelyUrl(value: string, fieldName: string): void {
+function parseUrl(value: string, fieldName: string, expected: string): URL {
   try {
-    const parsed = new URL(value);
-
-    if (!parsed.protocol.startsWith("http")) {
-      throw new Error("unsupported protocol");
-    }
+    return new URL(value);
   } catch (error) {
-    throw new MessagingError("INVALID_INPUT", `"${fieldName}" must be a valid HTTP(S) URL.`, error);
+    throw new MessagingError("INVALID_INPUT", `"${fieldName}" must be a valid ${expected}.`, error);
+  }
+}
+
+export function assertLikelyUrl(value: string, fieldName: string): void {
+  const parsed = parseUrl(value, fieldName, "HTTP(S) URL");
+
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.hostname === "") {
+    throw new MessagingError("INVALID_INPUT", `"${fieldName}" must be a valid HTTP(S) URL.`);
+  }
+}
+
+// Schemes a browser or mail client acts on itself, rather than handing to an
+// installed app. Anything else is taken as an app's own scheme, such as the
+// `myapp://auth` targets the API allows in `magic_link_redirect_uris`.
+const NON_APP_SCHEMES = new Set([
+  "about:",
+  "blob:",
+  "data:",
+  "file:",
+  "filesystem:",
+  "ftp:",
+  "intent:",
+  "javascript:",
+  "mailto:",
+  "sms:",
+  "tel:",
+  "view-source:",
+  "vbscript:",
+  "ws:",
+  "wss:",
+]);
+
+/**
+ * An HTTP(S) URL, or a link into an installed app through its own URL scheme.
+ */
+export function assertLikelyAppLinkUrl(value: string, fieldName: string): void {
+  const parsed = parseUrl(value, fieldName, "HTTP(S) or app link URL");
+
+  if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+    assertLikelyUrl(value, fieldName);
+    return;
+  }
+
+  if (NON_APP_SCHEMES.has(parsed.protocol)) {
+    throw new MessagingError(
+      "INVALID_INPUT",
+      `"${fieldName}" must be a valid HTTP(S) or app link URL.`,
+    );
+  }
+}
+
+/**
+ * A single-line value with no control characters, such as an application name that
+ * ends up in a subject line.
+ */
+export function assertSingleLineString(value: unknown, fieldName: string): asserts value is string {
+  assertNonEmptyString(value, fieldName);
+
+  if (CONTROL_CHARACTER.test(value)) {
+    throw new MessagingConfigurationError(
+      `"${fieldName}" must be on a single line with no control characters.`,
+    );
+  }
+}
+
+/**
+ * A one-time code or token: printable, with no whitespace.
+ */
+export function assertToken(value: unknown, fieldName: string): asserts value is string {
+  if (typeof value !== "string" || !/^[\x21-\x7e]+$/.test(value)) {
+    throw new MessagingError(
+      "INVALID_INPUT",
+      `"${fieldName}" must be a non-empty token of printable characters with no spaces.`,
+    );
   }
 }
 
