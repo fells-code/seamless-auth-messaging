@@ -196,7 +196,9 @@ seamless-\* repos. Do not publish or tag by hand.
    tags each package and creates the GitHub releases.
 
 The three packages are a fixed group: they always share one version, and the transports depend
-on the matching `@seamless-auth/messaging`. Publishing needs the `NPM_TOKEN` secret.
+on the matching `@seamless-auth/messaging`. Publishing uses npm trusted publishing, so no npm
+token is stored in the repo: each package's trusted publisher on npmjs.com names this repository
+and the `release.yml` workflow.
 
 ## License
 
