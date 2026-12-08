@@ -30,13 +30,25 @@ code and the link. Text bodies and subjects carry the values as given.
 Before a default message is built, the service checks its input:
 
 - `appName` is one line with no control characters.
-- Email addresses are a single address, bare or as `Name <address>`, with no whitespace or
-  separators in the address.
+- Email addresses are a single address, bare or as `Name <address>`. The address has no
+  whitespace or separators, and the name is either quoted or has none of `,;:@<>"\()[]`.
 - Codes are printable characters with no whitespace.
 - `signInUrl` is an `http:` or `https:` URL.
-- `magicLinkUrl` is an `http:` or `https:` URL, or a link into an app through its own scheme
-  (such as `myapp://auth`). Schemes a browser or mail client handles itself, such as
-  `javascript:`, `data:` or `file:`, are refused.
+- `magicLinkUrl` is an `http:` or `https:` URL, or uses one of the app's own schemes listed in
+  `appLinkSchemes`.
+
+To send magic links into a native app, list its schemes:
+
+```ts
+createAuthMessagingService({
+  appName: "My App",
+  email,
+  appLinkSchemes: ["myapp"], // allows myapp://auth?token=...
+});
+```
+
+Schemes a browser or mail client handles itself, such as `javascript:`, `data:` or `file:`, are
+refused in `appLinkSchemes`. Any scheme not listed is refused in `magicLinkUrl`.
 
 Links are sent in their normalized form (`new URL(value).href`). Custom handlers receive the
 input unchanged and do their own checks.

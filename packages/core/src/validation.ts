@@ -8,12 +8,16 @@ export function assertNonEmptyString(value: unknown, fieldName: string): asserts
 }
 
 // A bare address, or one with a display name as in `Example <no-reply@example.com>`.
-// No whitespace, quotes, brackets or separators in the address itself, so it cannot
-// smuggle a second recipient or a header into whatever renders it.
+// No whitespace, quotes, brackets or separators in the address itself, and a display
+// name that is either quoted or free of separators, so neither part can smuggle in a
+// second recipient or a header.
 const BARE_ADDRESS = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+$/;
-const NAMED_ADDRESS = /^[^<>\r\n]*<([^<>]+)>$/;
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const NAMED_ADDRESS = /^(?:"(?:[^"\\]|\\.)*"\s*|[^"()<>[\]\\,;:@]+)<([^<>]+)>$/;
+// Control characters, line and paragraph separators, and the zero-width and
+// direction-changing characters that can make one name or address look like another.
+const CONTROL_CHARACTER =
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
 
 export function assertLikelyEmail(value: string, fieldName: string): void {
   const address =
@@ -57,9 +61,8 @@ export function assertLikelyUrl(value: string, fieldName: string): void {
   }
 }
 
-// Schemes a browser or mail client acts on itself, rather than handing to an
-// installed app. Anything else is taken as an app's own scheme, such as the
-// `myapp://auth` targets the API allows in `magic_link_redirect_uris`.
+// Schemes a browser or mail client acts on itself rather than handing to an
+// installed app. Refused even when configured, to catch a misconfiguration.
 const NON_APP_SCHEMES = new Set([
   "about:",
   "blob:",
@@ -67,6 +70,8 @@ const NON_APP_SCHEMES = new Set([
   "file:",
   "filesystem:",
   "ftp:",
+  "http:",
+  "https:",
   "intent:",
   "javascript:",
   "mailto:",
@@ -79,9 +84,43 @@ const NON_APP_SCHEMES = new Set([
 ]);
 
 /**
- * An HTTP(S) URL, or a link into an installed app through its own URL scheme.
+ * Checks a list of an app's own URL schemes, such as `["myapp"]`, and returns them
+ * in the form `URL.protocol` reports (`myapp:`).
  */
-export function assertLikelyAppLinkUrl(value: string, fieldName: string): void {
+export function normalizeAppLinkSchemes(schemes: unknown, fieldName: string): Set<string> {
+  if (schemes === undefined) {
+    return new Set();
+  }
+
+  if (!Array.isArray(schemes)) {
+    throw new MessagingConfigurationError(`"${fieldName}" must be an array of URL schemes.`);
+  }
+
+  return new Set(
+    schemes.map((scheme) => {
+      const protocol =
+        typeof scheme === "string" ? `${scheme.toLowerCase().replace(/:$/, "")}:` : "";
+
+      if (!/^[a-z][a-z0-9+.-]*:$/.test(protocol) || NON_APP_SCHEMES.has(protocol)) {
+        throw new MessagingConfigurationError(
+          `"${fieldName}" entry ${JSON.stringify(scheme)} is not an app's own URL scheme.`,
+        );
+      }
+
+      return protocol;
+    }),
+  );
+}
+
+/**
+ * An HTTP(S) URL, or a link into an installed app through one of the given schemes
+ * (from `normalizeAppLinkSchemes`).
+ */
+export function assertLikelyAppLinkUrl(
+  value: string,
+  fieldName: string,
+  appLinkSchemes: ReadonlySet<string> = new Set(),
+): void {
   const parsed = parseUrl(value, fieldName, "HTTP(S) or app link URL");
 
   if (parsed.protocol === "http:" || parsed.protocol === "https:") {
@@ -89,10 +128,10 @@ export function assertLikelyAppLinkUrl(value: string, fieldName: string): void {
     return;
   }
 
-  if (NON_APP_SCHEMES.has(parsed.protocol)) {
+  if (!appLinkSchemes.has(parsed.protocol)) {
     throw new MessagingError(
       "INVALID_INPUT",
-      `"${fieldName}" must be a valid HTTP(S) or app link URL.`,
+      `"${fieldName}" must be an HTTP(S) URL, or use a scheme listed in "options.appLinkSchemes".`,
     );
   }
 }

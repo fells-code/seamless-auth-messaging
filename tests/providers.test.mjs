@@ -452,11 +452,12 @@ test("HTML templates escape the link and keep it inside its href", async () => {
   assert.equal((html.match(/</g) ?? []).length, (html.match(/>/g) ?? []).length);
 });
 
-test("Magic links may use an app's own URL scheme", async () => {
+test("Magic links may use an app's own URL scheme once it is configured", async () => {
   const delivered = [];
   const messaging = createAuthMessagingService({
     appName: "Seamless Demo",
     email: sesCapture(delivered),
+    appLinkSchemes: ["MyApp:"],
   });
 
   await messaging.sendMagicLinkEmail({
@@ -475,13 +476,31 @@ test("Magic links may use an app's own URL scheme", async () => {
   );
 });
 
-test("Magic links refuse schemes a browser or mail client acts on itself", async () => {
-  const messaging = createAuthMessagingService({
+test("Magic links refuse schemes that are not configured", async () => {
+  const unconfigured = createAuthMessagingService({
     appName: "Seamless Demo",
     email: sesCapture([]),
   });
+  await assert.rejects(
+    unconfigured.sendMagicLinkEmail({
+      to: "user@example.com",
+      magicLinkUrl: "myapp://verify-magiclink?token=abc",
+    }),
+    { code: "INVALID_INPUT" },
+  );
+
+  const messaging = createAuthMessagingService({
+    appName: "Seamless Demo",
+    email: sesCapture([]),
+    appLinkSchemes: ["myapp"],
+  });
 
   for (const magicLinkUrl of [
+    "ms-msdt:/id",
+    "smb://evil/share",
+    "itms-services://?action=download-manifest&url=https://evil.example",
+    "otherapp://verify",
+    "\tjavascript:alert(1)",
     "javascript:alert(1)",
     "JavaScript:alert(1)",
     "data:text/html,<script>alert(1)</script>",
@@ -498,10 +517,26 @@ test("Magic links refuse schemes a browser or mail client acts on itself", async
   }
 });
 
+test("App link schemes that a browser or mail client handles are refused", () => {
+  for (const scheme of ["javascript", "data:", "HTTP", "file", "", "1app", 42]) {
+    assert.throws(
+      () =>
+        createAuthMessagingService({
+          appName: "Seamless Demo",
+          email: sesCapture([]),
+          appLinkSchemes: [scheme],
+        }),
+      { code: "INVALID_CONFIGURATION" },
+      String(scheme),
+    );
+  }
+});
+
 test("Sign-in URLs must be HTTP(S)", async () => {
   const messaging = createAuthMessagingService({
     appName: "Seamless Demo",
     email: sesCapture([]),
+    appLinkSchemes: ["myapp"],
   });
 
   for (const signInUrl of ["myapp://login", "javascript:alert(1)", "httpx://example.com/"]) {
@@ -514,9 +549,9 @@ test("Sign-in URLs must be HTTP(S)", async () => {
 });
 
 test("Validators refuse line breaks and malformed addresses and tokens", async () => {
-  assert.throws(() =>
-    createAuthMessagingService({ appName: "Demo\r\nBcc: x@example.com", email: sesCapture([]) }),
-  );
+  for (const appName of ["Demo\r\nBcc: x@example.com", "A\u202eB"]) {
+    assert.throws(() => createAuthMessagingService({ appName, email: sesCapture([]) }), appName);
+  }
 
   const messaging = createAuthMessagingService({
     appName: "Seamless Demo",
@@ -532,6 +567,12 @@ test("Validators refuse line breaks and malformed addresses and tokens", async (
     "user@.example.com",
     "<script>@example.com",
     "@example.com",
+    "victim@evil.example, Name <user@example.com>",
+    "c@evil.example,<user@example.com>",
+    "grp: c@evil.example; <user@example.com>",
+    'x"<user@example.com>',
+    "us\u200ber@example.com",
+    "\u202emoc.elpmaxe@resu",
   ]) {
     await assert.rejects(
       messaging.sendOtpEmail({ to, token: "123456" }),
@@ -548,11 +589,15 @@ test("Validators refuse line breaks and malformed addresses and tokens", async (
     );
   }
 
-  assert.doesNotThrow(() =>
-    createAwsEmailTransport({
-      region: "us-east-1",
-      fromEmail: "Seamless Demo <noreply@example.com>",
-      sesClient: { async send() {} },
-    }),
-  );
+  for (const fromEmail of [
+    "Seamless Demo <noreply@example.com>",
+    '"Example, Inc." <noreply@example.com>',
+    "Müller <noreply@example.com>",
+  ]) {
+    assert.doesNotThrow(
+      () =>
+        createAwsEmailTransport({ region: "us-east-1", fromEmail, sesClient: { async send() {} } }),
+      fromEmail,
+    );
+  }
 });

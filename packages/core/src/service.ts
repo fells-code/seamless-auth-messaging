@@ -15,6 +15,7 @@ import {
   assertLikelyUrl,
   assertSingleLineString,
   assertToken,
+  normalizeAppLinkSchemes,
 } from "./validation.js";
 
 export interface CreateAuthMessagingServiceOptions {
@@ -23,6 +24,11 @@ export interface CreateAuthMessagingServiceOptions {
   sms?: SmsTransport;
   handlers?: Partial<AuthMessagingHandlers>;
   overrides?: AuthMessageOverrides;
+  /**
+   * An app's own URL schemes a magic link may use, such as `["myapp"]` for
+   * `myapp://auth`. Without them only `http:` and `https:` links are sent.
+   */
+  appLinkSchemes?: string[];
   defaults?: {
     emailFrom?: string;
     smsFrom?: string;
@@ -150,6 +156,7 @@ export function createAuthMessagingService(
 ): AuthMessagingService {
   const { appName, email, sms, handlers, overrides, defaults } = options;
   assertSingleLineString(appName, "options.appName");
+  const appLinkSchemes = normalizeAppLinkSchemes(options.appLinkSchemes, "options.appLinkSchemes");
   const context = createOverrideContext(appName);
 
   return {
@@ -217,7 +224,7 @@ export function createAuthMessagingService(
       }
 
       assertLikelyEmail(input.to, "input.to");
-      assertLikelyAppLinkUrl(input.magicLinkUrl, "input.magicLinkUrl");
+      assertLikelyAppLinkUrl(input.magicLinkUrl, "input.magicLinkUrl", appLinkSchemes);
       const magicLinkUrl = new URL(input.magicLinkUrl).href;
 
       const message = applyEmailOverride(
