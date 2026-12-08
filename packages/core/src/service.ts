@@ -9,10 +9,13 @@ import type {
 } from "./transports.js";
 import type { EmailMessage, SmsMessage } from "./types.js";
 import {
+  assertLikelyAppLinkUrl,
   assertLikelyEmail,
   assertLikelyPhoneNumber,
   assertLikelyUrl,
-  assertNonEmptyString,
+  assertSingleLineString,
+  assertToken,
+  normalizeAppLinkSchemes,
 } from "./validation.js";
 
 export interface CreateAuthMessagingServiceOptions {
@@ -21,10 +24,26 @@ export interface CreateAuthMessagingServiceOptions {
   sms?: SmsTransport;
   handlers?: Partial<AuthMessagingHandlers>;
   overrides?: AuthMessageOverrides;
+  /**
+   * An app's own URL schemes a magic link may use, such as `["myapp"]` for
+   * `myapp://auth`. Without them only `http:` and `https:` links are sent.
+   */
+  appLinkSchemes?: string[];
   defaults?: {
     emailFrom?: string;
     smsFrom?: string;
   };
+}
+
+// Every value placed in an HTML template goes through this, URLs included, so a
+// quote cannot end the href attribute and markup in an app name stays text.
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function buildOtpEmailText(appName: string, token: string): string {
@@ -37,7 +56,10 @@ function buildOtpEmailText(appName: string, token: string): string {
   ].join("\n");
 }
 
-function buildOtpEmailHtml(appName: string, token: string): string {
+function buildOtpEmailHtml(rawAppName: string, rawToken: string): string {
+  const appName = escapeHtml(rawAppName);
+  const token = escapeHtml(rawToken);
+
   return [
     "<div>",
     `  <h1>Verify your account with ${appName}</h1>`,
@@ -58,7 +80,10 @@ function buildMagicLinkText(appName: string, magicLinkUrl: string): string {
   ].join("\n");
 }
 
-function buildMagicLinkHtml(appName: string, magicLinkUrl: string): string {
+function buildMagicLinkHtml(rawAppName: string, rawMagicLinkUrl: string): string {
+  const appName = escapeHtml(rawAppName);
+  const magicLinkUrl = escapeHtml(rawMagicLinkUrl);
+
   return [
     "<div>",
     `  <h1>Sign in to ${appName}</h1>`,
@@ -82,7 +107,10 @@ function buildEnrollmentInviteText(appName: string, signInUrl: string): string {
   ].join("\n");
 }
 
-function buildEnrollmentInviteHtml(appName: string, signInUrl: string): string {
+function buildEnrollmentInviteHtml(rawAppName: string, rawSignInUrl: string): string {
+  const appName = escapeHtml(rawAppName);
+  const signInUrl = escapeHtml(rawSignInUrl);
+
   return [
     "<div>",
     `  <h1>Add a passkey to your ${appName} account</h1>`,
@@ -127,7 +155,8 @@ export function createAuthMessagingService(
   options: CreateAuthMessagingServiceOptions,
 ): AuthMessagingService {
   const { appName, email, sms, handlers, overrides, defaults } = options;
-  assertNonEmptyString(appName, "options.appName");
+  assertSingleLineString(appName, "options.appName");
+  const appLinkSchemes = normalizeAppLinkSchemes(options.appLinkSchemes, "options.appLinkSchemes");
   const context = createOverrideContext(appName);
 
   return {
@@ -141,7 +170,7 @@ export function createAuthMessagingService(
       }
 
       assertLikelyEmail(input.to, "input.to");
-      assertNonEmptyString(input.token, "input.token");
+      assertToken(input.token, "input.token");
 
       const message = applyEmailOverride(
         overrides?.otpEmail,
@@ -169,7 +198,7 @@ export function createAuthMessagingService(
       }
 
       assertLikelyPhoneNumber(input.to, "input.to");
-      assertNonEmptyString(String(input.token), "input.token");
+      assertToken(String(input.token), "input.token");
 
       const message = applySmsOverride(
         overrides?.otpSms,
@@ -195,7 +224,8 @@ export function createAuthMessagingService(
       }
 
       assertLikelyEmail(input.to, "input.to");
-      assertLikelyUrl(input.magicLinkUrl, "input.magicLinkUrl");
+      assertLikelyAppLinkUrl(input.magicLinkUrl, "input.magicLinkUrl", appLinkSchemes);
+      const magicLinkUrl = new URL(input.magicLinkUrl).href;
 
       const message = applyEmailOverride(
         overrides?.magicLinkEmail,
@@ -204,8 +234,8 @@ export function createAuthMessagingService(
           to: input.to,
           from: input.from ?? defaults?.emailFrom,
           subject: input.subject ?? `${appName} - Your sign-in link`,
-          text: buildMagicLinkText(appName, input.magicLinkUrl),
-          html: buildMagicLinkHtml(appName, input.magicLinkUrl),
+          text: buildMagicLinkText(appName, magicLinkUrl),
+          html: buildMagicLinkHtml(appName, magicLinkUrl),
         },
         context,
       );
@@ -224,6 +254,7 @@ export function createAuthMessagingService(
 
       assertLikelyEmail(input.to, "input.to");
       assertLikelyUrl(input.signInUrl, "input.signInUrl");
+      const signInUrl = new URL(input.signInUrl).href;
 
       const message = applyEmailOverride(
         overrides?.enrollmentInviteEmail,
@@ -232,8 +263,8 @@ export function createAuthMessagingService(
           to: input.to,
           from: input.from ?? defaults?.emailFrom,
           subject: input.subject ?? `${appName} - Add a passkey to your account`,
-          text: buildEnrollmentInviteText(appName, input.signInUrl),
-          html: buildEnrollmentInviteHtml(appName, input.signInUrl),
+          text: buildEnrollmentInviteText(appName, signInUrl),
+          html: buildEnrollmentInviteHtml(appName, signInUrl),
         },
         context,
       );

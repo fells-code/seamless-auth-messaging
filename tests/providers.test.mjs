@@ -395,3 +395,209 @@ test("Enrollment invites reject a sign-in URL that is not a URL", async () => {
     messaging.sendEnrollmentInviteEmail({ to: "user@example.com", signInUrl: "not a url" }),
   );
 });
+
+const MARKUP_APP_NAME = `<img src=x onerror="alert('x')"> & Co`;
+const ESCAPED_APP_NAME = "&lt;img src=x onerror=&quot;alert(&#39;x&#39;)&quot;&gt; &amp; Co";
+
+test("HTML templates escape markup in the app name and token", async () => {
+  const delivered = [];
+  const messaging = createAuthMessagingService({
+    appName: MARKUP_APP_NAME,
+    email: sesCapture(delivered),
+  });
+
+  await messaging.sendOtpEmail({ to: "user@example.com", token: "<b>123</b>" });
+  await messaging.sendMagicLinkEmail({
+    to: "user@example.com",
+    magicLinkUrl: "https://app.example.com/verify-magiclink?token=abc",
+  });
+  await messaging.sendEnrollmentInviteEmail({
+    to: "user@example.com",
+    signInUrl: "https://app.example.com/login",
+  });
+
+  for (const input of delivered) {
+    const html = input.Content.Simple.Body.Html.Data;
+    assert.ok(html.includes(ESCAPED_APP_NAME), html);
+    assert.ok(!html.includes("<img"), html);
+    assert.ok(!html.includes("<b>"), html);
+    // Text bodies and subjects are not HTML, so they carry the name as given.
+    assert.ok(input.Content.Simple.Body.Text.Data.includes(MARKUP_APP_NAME));
+    assert.ok(input.Content.Simple.Subject.Data.includes(MARKUP_APP_NAME));
+  }
+
+  assert.ok(delivered[0].Content.Simple.Body.Html.Data.includes("&lt;b&gt;123&lt;/b&gt;"));
+  assert.ok(delivered[0].Content.Simple.Body.Text.Data.includes("<b>123</b>"));
+});
+
+test("HTML templates escape the link and keep it inside its href", async () => {
+  const delivered = [];
+  const messaging = createAuthMessagingService({
+    appName: "Seamless Demo",
+    email: sesCapture(delivered),
+  });
+
+  await messaging.sendMagicLinkEmail({
+    to: "user@example.com",
+    magicLinkUrl: `https://app.example.com/verify-magiclink?a=1&token=x"><script>'#code=c"`,
+  });
+
+  const html = delivered[0].Content.Simple.Body.Html.Data;
+  const href = /href="([^"]*)"/.exec(html)[1];
+  assert.equal(
+    href,
+    "https://app.example.com/verify-magiclink?a=1&amp;token=x%22%3E%3Cscript%3E%27#code=c%22",
+  );
+  assert.ok(!html.includes("<script>"), html);
+  assert.equal((html.match(/</g) ?? []).length, (html.match(/>/g) ?? []).length);
+});
+
+test("Magic links may use an app's own URL scheme once it is configured", async () => {
+  const delivered = [];
+  const messaging = createAuthMessagingService({
+    appName: "Seamless Demo",
+    email: sesCapture(delivered),
+    appLinkSchemes: ["MyApp:"],
+  });
+
+  await messaging.sendMagicLinkEmail({
+    to: "user@example.com",
+    magicLinkUrl: "myapp://verify-magiclink?token=abc#code=def",
+  });
+
+  assert.match(
+    delivered[0].Content.Simple.Body.Html.Data,
+    /href="myapp:\/\/verify-magiclink\?token=abc#code=def"/,
+  );
+  assert.ok(
+    delivered[0].Content.Simple.Body.Text.Data.includes(
+      "myapp://verify-magiclink?token=abc#code=def",
+    ),
+  );
+});
+
+test("Magic links refuse schemes that are not configured", async () => {
+  const unconfigured = createAuthMessagingService({
+    appName: "Seamless Demo",
+    email: sesCapture([]),
+  });
+  await assert.rejects(
+    unconfigured.sendMagicLinkEmail({
+      to: "user@example.com",
+      magicLinkUrl: "myapp://verify-magiclink?token=abc",
+    }),
+    { code: "INVALID_INPUT" },
+  );
+
+  const messaging = createAuthMessagingService({
+    appName: "Seamless Demo",
+    email: sesCapture([]),
+    appLinkSchemes: ["myapp"],
+  });
+
+  for (const magicLinkUrl of [
+    "ms-msdt:/id",
+    "smb://evil/share",
+    "itms-services://?action=download-manifest&url=https://evil.example",
+    "otherapp://verify",
+    "\tjavascript:alert(1)",
+    "javascript:alert(1)",
+    "JavaScript:alert(1)",
+    "data:text/html,<script>alert(1)</script>",
+    "vbscript:msgbox(1)",
+    "file:///etc/passwd",
+    "ftp://example.com/",
+    "not a url",
+  ]) {
+    await assert.rejects(
+      messaging.sendMagicLinkEmail({ to: "user@example.com", magicLinkUrl }),
+      { code: "INVALID_INPUT" },
+      magicLinkUrl,
+    );
+  }
+});
+
+test("App link schemes that a browser or mail client handles are refused", () => {
+  for (const scheme of ["javascript", "data:", "HTTP", "file", "", "1app", 42]) {
+    assert.throws(
+      () =>
+        createAuthMessagingService({
+          appName: "Seamless Demo",
+          email: sesCapture([]),
+          appLinkSchemes: [scheme],
+        }),
+      { code: "INVALID_CONFIGURATION" },
+      String(scheme),
+    );
+  }
+});
+
+test("Sign-in URLs must be HTTP(S)", async () => {
+  const messaging = createAuthMessagingService({
+    appName: "Seamless Demo",
+    email: sesCapture([]),
+    appLinkSchemes: ["myapp"],
+  });
+
+  for (const signInUrl of ["myapp://login", "javascript:alert(1)", "httpx://example.com/"]) {
+    await assert.rejects(
+      messaging.sendEnrollmentInviteEmail({ to: "user@example.com", signInUrl }),
+      { code: "INVALID_INPUT" },
+      signInUrl,
+    );
+  }
+});
+
+test("Validators refuse line breaks and malformed addresses and tokens", async () => {
+  for (const appName of ["Demo\r\nBcc: x@example.com", "A\u202eB"]) {
+    assert.throws(() => createAuthMessagingService({ appName, email: sesCapture([]) }), appName);
+  }
+
+  const messaging = createAuthMessagingService({
+    appName: "Seamless Demo",
+    email: sesCapture([]),
+  });
+
+  for (const to of [
+    "user@example.com\r\nBcc: x@example.com",
+    "user@@example.com",
+    "a@b@example.com",
+    "user name@example.com",
+    "user@example..com",
+    "user@.example.com",
+    "<script>@example.com",
+    "@example.com",
+    "victim@evil.example, Name <user@example.com>",
+    "c@evil.example,<user@example.com>",
+    "grp: c@evil.example; <user@example.com>",
+    'x"<user@example.com>',
+    "us\u200ber@example.com",
+    "\u202emoc.elpmaxe@resu",
+  ]) {
+    await assert.rejects(
+      messaging.sendOtpEmail({ to, token: "123456" }),
+      { code: "INVALID_INPUT" },
+      to,
+    );
+  }
+
+  for (const token of ["", "12 34", "1234\n", " "]) {
+    await assert.rejects(
+      messaging.sendOtpEmail({ to: "user@example.com", token }),
+      { code: "INVALID_INPUT" },
+      JSON.stringify(token),
+    );
+  }
+
+  for (const fromEmail of [
+    "Seamless Demo <noreply@example.com>",
+    '"Example, Inc." <noreply@example.com>',
+    "Müller <noreply@example.com>",
+  ]) {
+    assert.doesNotThrow(
+      () =>
+        createAwsEmailTransport({ region: "us-east-1", fromEmail, sesClient: { async send() {} } }),
+      fromEmail,
+    );
+  }
+});
